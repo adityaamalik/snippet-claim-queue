@@ -14,16 +14,25 @@ app.post('/snippets/claim', async (req, res) => {
   const { annotatorId } = req.body ?? {};
   if (!annotatorId) return res.status(400).json({ error: 'annotatorId is required' });
 
+  // One statement, so no other request can run between finding a snippet and assigning it.
+  // FOR UPDATE locks the chosen row; SKIP LOCKED makes concurrent claims move on to the next
+  // free row instead of waiting for (and then losing) the same one, so snippets still go out in id order.
+  // A snippet whose 30 minute lease ran out (annotator left) can be claimed again.
   const { rows } = await pool.query(
-    "SELECT id FROM snippets WHERE status = 'pending' ORDER BY id LIMIT 1"
+    `UPDATE snippets
+     SET status = 'assigned', assigned_to = $1, lease_expires_at = now() + interval '30 minutes'
+     WHERE id = (
+       SELECT id FROM snippets
+       WHERE status = 'pending' OR (status = 'assigned' AND lease_expires_at < now())
+       ORDER BY id
+       LIMIT 1
+       FOR UPDATE SKIP LOCKED
+     )
+     RETURNING id, code`,
+    [annotatorId]
   );
   if (!rows.length) return res.sendStatus(204);
-
-  const result = await pool.query(
-    "UPDATE snippets SET status = 'assigned', assigned_to = $1 WHERE id = $2 RETURNING id, code",
-    [annotatorId, rows[0].id]
-  );
-  res.json(result.rows[0]);
+  res.json(rows[0]);
 });
 
 app.post('/snippets/:id/submit', async (req, res) => {
@@ -34,10 +43,12 @@ app.post('/snippets/:id/submit', async (req, res) => {
   }
 
   const { rows } = await pool.query(
-    "UPDATE snippets SET edited_code = $1, status = 'submitted' WHERE id = $2 RETURNING id",
-    [code, id]
+    `UPDATE snippets SET edited_code = $1, status = 'submitted'
+     WHERE id = $2 AND status = 'assigned' AND assigned_to = $3
+     RETURNING id`,
+    [code, id, annotatorId]
   );
-  if (!rows.length) return res.status(404).json({ error: 'snippet not found' });
+  if (!rows.length) return res.status(409).json({ error: 'snippet is not assigned to you' });
   res.json({ id, warnings: runChecks(code) });
 });
 
