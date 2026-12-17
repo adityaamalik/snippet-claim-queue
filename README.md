@@ -17,3 +17,5 @@ npm run race   # in a second terminal
 ```
 
 `npm run race` seeds 500 snippets and fires 100 claims at once. On `main` some snippets are handed to more than one annotator.
+
+The fix is on `fix/duplicate-assignment`. It adds a migration, so recreate the database first with `docker compose down -v && docker compose up -d`. After that every claim gets a different snippet.
